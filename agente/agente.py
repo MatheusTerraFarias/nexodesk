@@ -44,7 +44,8 @@ CONFIG = json.loads((PASTA / "config.json").read_text(encoding="utf-8"))
 SERVIDOR = CONFIG["servidor"].rstrip("/") + "/ws/agente"
 SENHA = CONFIG["senha"]
 FPS_MAX = CONFIG.get("fps_max", 15)
-LARGURA_MAX = CONFIG.get("largura_max", 1600)
+LARGURA_MAX = CONFIG.get("largura_max", 1366)
+EM_VOO_MAX = CONFIG.get("quadros_em_voo", 3)  # quadros enviados sem esperar confirmação
 
 mouse = Mouse()
 teclado = Teclado()
@@ -71,7 +72,8 @@ class Agente:
     def __init__(self):
         self.ws = None
         self.transmitindo = False
-        self.ack = asyncio.Event()
+        self.em_voo = 0
+        self.cond = None
         self.qualidade = 60
         self.tarefa_tela = None
         self.sct = None
@@ -90,7 +92,7 @@ class Agente:
         img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
         if img.width > LARGURA_MAX:
             altura = int(img.height * LARGURA_MAX / img.width)
-            img = img.resize((LARGURA_MAX, altura), Image.BILINEAR)
+            img = img.resize((LARGURA_MAX, altura), Image.BILINEAR, reducing_gap=2.0)
         buf = io.BytesIO()
         img.save(buf, format="JPEG", quality=q, optimize=False)
         return buf.getvalue(), assinatura
@@ -109,12 +111,14 @@ class Agente:
                 if assinatura != ultima or self.ack_forcar:
                     self.ack_forcar = False
                     ultima = assinatura
-                    self.ack.clear()
+                    # só espera se já tiver muitos quadros "no caminho" (evita lag acumulado)
+                    async with self.cond:
+                        try:
+                            await asyncio.wait_for(self.cond.wait_for(lambda: self.em_voo < EM_VOO_MAX), timeout=3)
+                        except asyncio.TimeoutError:
+                            self.em_voo = 0  # algum ack se perdeu; destrava
+                        self.em_voo += 1
                     await self.ws.send(jpeg)
-                    try:  # espera o navegador desenhar antes do próximo (evita fila/lag)
-                        await asyncio.wait_for(self.ack.wait(), timeout=3)
-                    except asyncio.TimeoutError:
-                        pass
                 espera = intervalo - (time.monotonic() - inicio)
                 if espera > 0:
                     await asyncio.sleep(espera)
@@ -125,6 +129,8 @@ class Agente:
         self.parar_tela()
         self.transmitindo = True
         self.ack_forcar = True
+        self.em_voo = 0
+        self.cond = asyncio.Condition()
         self.tarefa_tela = asyncio.create_task(self.loop_tela())
 
     def parar_tela(self):
@@ -208,7 +214,10 @@ class Agente:
                         self.parar_tela()
                         self.tratar_entrada({"tipo": "soltar_tudo"})
                     elif t == "ack":
-                        self.ack.set()
+                        if self.cond is not None:
+                            async with self.cond:
+                                self.em_voo = max(0, self.em_voo - 1)
+                                self.cond.notify_all()
                     elif t == "qualidade":
                         self.qualidade = max(20, min(90, int(m.get("valor", 60))))
                     else:
