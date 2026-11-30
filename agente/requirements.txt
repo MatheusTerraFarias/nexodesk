@@ -1,0 +1,4 @@
+websockets>=12
+mss>=9
+pillow>=10
+pynput>=1.7

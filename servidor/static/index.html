@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NexoDesk</title>
+<style>
+  :root { --bg:#0f1115; --painel:#181b22; --borda:#2a2f3a; --texto:#e6e8ec; --fraco:#8a91a0; --acento:#3fb68b; --erro:#e05d5d; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--texto); font-family:system-ui,-apple-system,"Segoe UI",sans-serif; }
+  #login { height:100%; display:flex; align-items:center; justify-content:center; }
+  .cartao { background:var(--painel); border:1px solid var(--borda); border-radius:12px; padding:32px; width:320px; }
+  .cartao h1 { margin:0 0 4px; font-size:22px; letter-spacing:.5px; }
+  .cartao h1 span { color:var(--acento); }
+  .cartao p { margin:0 0 20px; color:var(--fraco); font-size:14px; }
+  input[type=password] { width:100%; padding:10px 12px; border-radius:8px; border:1px solid var(--borda); background:var(--bg); color:var(--texto); font-size:15px; }
+  button { cursor:pointer; border:1px solid var(--borda); background:var(--painel); color:var(--texto); border-radius:8px; padding:6px 12px; font-size:13px; }
+  button:hover { border-color:var(--acento); }
+  .principal { width:100%; margin-top:12px; padding:10px; background:var(--acento); border-color:var(--acento); color:#08130e; font-weight:600; font-size:15px; }
+  #erro { color:var(--erro); font-size:13px; min-height:18px; margin-top:10px; }
+  #sessao { display:none; height:100%; flex-direction:column; }
+  #barra { display:flex; align-items:center; gap:10px; padding:6px 10px; background:var(--painel); border-bottom:1px solid var(--borda); font-size:13px; }
+  #barra .marca { font-weight:700; } #barra .marca span { color:var(--acento); }
+  #status { color:var(--fraco); } .ponto { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--fraco); margin-right:6px; }
+  .on .ponto { background:var(--acento); } .espaco { flex:1; }
+  label { color:var(--fraco); display:flex; align-items:center; gap:6px; }
+  #area { flex:1; display:flex; align-items:center; justify-content:center; overflow:hidden; }
+  canvas { outline:none; cursor:default; background:#000; }
+  #aviso { color:var(--fraco); position:absolute; }
+</style>
+</head>
+<body>
+<div id="login">
+  <form class="cartao" id="form">
+    <h1>Nexo<span>Desk</span></h1>
+    <p>Acesso remoto ao seu PC</p>
+    <input type="password" id="senha" placeholder="Senha de acesso" autocomplete="current-password" autofocus>
+    <button class="principal" type="submit">Conectar</button>
+    <div id="erro"></div>
+  </form>
+</div>
+
+<div id="sessao">
+  <div id="barra">
+    <div class="marca">Nexo<span>Desk</span></div>
+    <div id="status"><span class="ponto"></span><span id="statusTxt">Conectando…</span></div>
+    <div class="espaco"></div>
+    <span id="fps"></span>
+    <label>Qualidade <input type="range" id="qualidade" min="20" max="90" value="60"></label>
+    <button id="btnTela">Tela cheia</button>
+    <button id="btnSair">Desconectar</button>
+  </div>
+  <div id="area"><span id="aviso">Aguardando imagem…</span><canvas id="tela" tabindex="0"></canvas></div>
+</div>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const canvas = $('tela'), ctx = canvas.getContext('2d');
+  let ws = null, senhaAtual = '', sair = false, frames = 0;
+
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const urlWs = `${proto}//${location.host}/ws/viewer`;
+
+  function status(txt, on) { $('statusTxt').textContent = txt; $('status').classList.toggle('on', !!on); }
+  function enviar(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+
+  $('form').addEventListener('submit', e => {
+    e.preventDefault();
+    senhaAtual = $('senha').value;
+    if (!senhaAtual) return;
+    $('erro').textContent = '';
+    conectar();
+  });
+
+  function conectar() {
+    sair = false;
+    ws = new WebSocket(urlWs);
+    ws.binaryType = 'blob';
+    ws.onopen = () => ws.send(JSON.stringify({ senha: senhaAtual }));
+    ws.onmessage = async ev => {
+      if (typeof ev.data !== 'string') { await desenhar(ev.data); return; }
+      const m = JSON.parse(ev.data);
+      if (m.tipo === 'ok') {
+        $('login').style.display = 'none'; $('sessao').style.display = 'flex';
+        status(m.agente ? 'PC online' : 'PC offline — aguardando agente', m.agente);
+        enviar({ tipo: 'qualidade', valor: +$('qualidade').value });
+        canvas.focus();
+      } else if (m.tipo === 'erro') {
+        sair = true; voltarLogin(m.msg);
+      } else if (m.tipo === 'agente_on') { status('PC online', true); enviar({ tipo: 'qualidade', valor: +$('qualidade').value }); }
+      else if (m.tipo === 'agente_off') { status('PC offline — aguardando agente', false); }
+    };
+    ws.onclose = () => {
+      if (sair) return;
+      status('Conexão perdida — reconectando…', false);
+      setTimeout(conectar, 2000);
+    };
+  }
+
+  function voltarLogin(msg) {
+    $('sessao').style.display = 'none'; $('login').style.display = 'flex';
+    $('erro').textContent = msg || '';
+    $('senha').value = ''; senhaAtual = '';
+  }
+
+  async function desenhar(blob) {
+    try {
+      const img = await createImageBitmap(blob);
+      if (canvas.width !== img.width || canvas.height !== img.height) {
+        canvas.width = img.width; canvas.height = img.height; ajustar();
+      }
+      ctx.drawImage(img, 0, 0); img.close();
+      $('aviso').style.display = 'none'; frames++;
+    } finally {
+      enviar({ tipo: 'ack' }); // pede o próximo quadro
+    }
+  }
+
+  function ajustar() {
+    const area = $('area');
+    if (!canvas.width) return;
+    const esc = Math.min(area.clientWidth / canvas.width, area.clientHeight / canvas.height);
+    canvas.style.width = Math.floor(canvas.width * esc) + 'px';
+    canvas.style.height = Math.floor(canvas.height * esc) + 'px';
+  }
+  window.addEventListener('resize', ajustar);
+  setInterval(() => { $('fps').textContent = frames ? frames + ' fps' : ''; frames = 0; }, 1000);
+
+  // ---- Mouse ----
+  function pos(e) {
+    const r = canvas.getBoundingClientRect();
+    return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)),
+             y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) };
+  }
+  const botao = b => ['left', 'middle', 'right'][b] || 'left';
+  let ultimoMove = null, agendado = false;
+  canvas.addEventListener('mousemove', e => {
+    ultimoMove = pos(e);
+    if (!agendado) { agendado = true; requestAnimationFrame(() => { agendado = false; enviar({ tipo: 'mouse_move', ...ultimoMove }); }); }
+  });
+  canvas.addEventListener('mousedown', e => { e.preventDefault(); canvas.focus(); enviar({ tipo: 'mouse_down', botao: botao(e.button), ...pos(e) }); });
+  canvas.addEventListener('mouseup', e => { e.preventDefault(); enviar({ tipo: 'mouse_up', botao: botao(e.button), ...pos(e) }); });
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+  canvas.addEventListener('wheel', e => { e.preventDefault(); enviar({ tipo: 'scroll', dy: Math.sign(e.deltaY) * -1 }); }, { passive: false });
+
+  // ---- Teclado ----
+  canvas.addEventListener('keydown', e => {
+    e.preventDefault();
+    enviar({ tipo: 'tecla_down', key: e.key, code: e.code, ctrl: e.ctrlKey, alt: e.altKey, meta: e.metaKey });
+  });
+  canvas.addEventListener('keyup', e => {
+    e.preventDefault();
+    enviar({ tipo: 'tecla_up', key: e.key, code: e.code, ctrl: e.ctrlKey, alt: e.altKey, meta: e.metaKey });
+  });
+  canvas.addEventListener('blur', () => enviar({ tipo: 'soltar_tudo' }));
+
+  // ---- Barra ----
+  $('qualidade').addEventListener('change', e => enviar({ tipo: 'qualidade', valor: +e.target.value }));
+  $('btnTela').onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+  document.addEventListener('fullscreenchange', () => setTimeout(ajustar, 100));
+  $('btnSair').onclick = () => { sair = true; if (ws) ws.close(); voltarLogin(''); };
+})();
+</script>
+</body>
+</html>
